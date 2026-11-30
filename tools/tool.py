@@ -69,6 +69,7 @@ class BaseTool(ABC):
     """
 
     meta: ToolMetadata
+    parameters: list[ToolParameter]
 
     @abstractmethod
     def run(self, kwargs) -> ToolResult:
