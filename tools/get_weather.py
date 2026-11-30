@@ -49,7 +49,7 @@ def get_weather(city: str) -> str:
     return weather_info
 
 @dataclass
-class CalculatorTool(BaseTool):
+class GetWeatherTool(BaseTool):
     """
     A tool is a function that can be called by the LLM.
     """

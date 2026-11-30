@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Union, Optional
 
 from tools.calculator import CALCULATOR_TOOL_SCHEMA, CalculatorTool, calculator
-from tools.get_weather import GET_WEATHER_TOOL_SCHEMA, get_weather
+from tools.get_weather import GET_WEATHER_TOOL_SCHEMA, GetWeatherTool, get_weather
 
 
 @dataclass
@@ -77,11 +77,8 @@ class BaseTool(ABC):
     def get_schema(self) -> dict[str, Any]:
         required = []
         properties = {}
-        for param in  self.parameters:
-            prop = {
-                "type": param.type,
-                "description": param.description
-            }
+        for param in self.parameters:
+            prop = {"type": param.type, "description": param.description}
 
             if param.reqiured:
                 required.append(param.name)
@@ -106,24 +103,48 @@ class BaseTool(ABC):
                     "type": "object",
                     "properties": properties,
                     "required": required,
-                }
-            }
+                },
+            },
         }
 
 
 class ToolRegistry:
     def __init__(self):
-        self._tools: dict[str, BaseTool] = {}
-        self._instances: dict[str, Any] = {}
+        self._tools: dict[str, type[BaseTool]] = {}
+        self._instances: dict[str, BaseTool] = {}
+        self._categories: dict[str, list[str]] = {}
 
-    def register_tool(self, tool: BaseTool):
-        
+    def register_tool(self, tool: BaseTool, override: bool = False):
+        temp_instance = tool()
+        metadata = temp_instance.meta
+
+        if metadata.name in self._tools and not override:
+            raise ValueError(f"Tool {metadata.name} already registered")
+
+        self._tools[metadata.name] = tool
+        self._instances[metadata.name] = temp_instance
+
+        if metadata.category not in self._categories:
+            self._categories[metadata.category] = []
+        self._categories[metadata.category].append(metadata.name)
+
     def get_tool(self, name: str) -> BaseTool | None:
+        if name not in self._tools:
+            return None
+        if name not in self._instances:
+            self._instances[name] = self._tools[name]()
         return self._instances[name] | None
+
+    def get_tool_schema(self, name: str) -> dict[str, Any]:
+        return self._tools[name].get_schema()
+
+    def get_tool_categories(self) -> list[str]:
+        return list(self._categories.keys())
+
+    def get_tool_category_tools(self, category: str) -> list[str]:
+        return self._categories[category]
 
 
 toolRegistry = ToolRegistry()
 toolRegistry.register_tool(CalculatorTool)
-toolRegistry.register_tool(
-    Tool(name="get_weather", func=get_weather, schema=GET_WEATHER_TOOL_SCHEMA)
-)
+toolRegistry.register_tool(GetWeatherTool)
