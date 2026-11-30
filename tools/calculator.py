@@ -1,6 +1,9 @@
+from datetime import datetime
+from tools.tool import ToolMetadata, ToolResult, ToolResultMeta
+from dataclasses import dataclass
 import ast
 import operator
-from typing import Union
+from typing import Union, Any
 
 BIN_OPS = {
     ast.Add: operator.add,
@@ -103,6 +106,40 @@ CALCULATOR_TOOL_SCHEMA = {
         },
     },
 }
+
+
+@dataclass
+class CalculatorTool:
+    """
+    A tool is a function that can be called by the LLM.
+    """
+
+    meta: ToolMetadata = ToolMetadata(
+        name="calculator",
+        version="1.0.1",
+        description="Calculate the result of a mathematical expression.",
+        category="action",
+        require_auth=False,
+        rate_limit=50,
+        timeout_seconds=60,
+        cost_per_use=100,
+    )
+
+    def run(self, args: dict[str, Any]) -> ToolResult:
+        pre = datetime.now()
+        try:
+            result = calculator(**args)
+            return ToolResult(
+                ok=True, content=result, meta=ToolResultMeta(execute_time=(next - pre))
+            )
+        except Exception as e:
+            next = datetime.now()
+            return ToolResult(
+                ok=True,
+                content="",
+                err=str(e),
+                meta=ToolResultMeta(execute_time=(next - pre)),
+            )
 
 
 if __name__ == "__main__":

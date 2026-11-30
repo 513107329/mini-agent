@@ -6,7 +6,8 @@ from providers import (
     get_provider,
     get_failover_provider,
 )
-from tools.tool import toolRegistry
+from tools.tool import toolRegistry, ToolResult
+from utils.tool import execute_with_timeout
 
 
 class ReactLoop:
@@ -28,7 +29,7 @@ class ReactLoop:
             }
         ]
         self.iter = 0
-        self.last_tool_call_fp: str = ""   # 上一次调用的工具指纹
+        self.last_tool_call_fp: str = ""  # 上一次调用的工具指纹
         self.consecutive_repeats: int = 0  # 连续重复调用次数
 
         if failover is not None:
@@ -106,10 +107,8 @@ class ReactLoop:
             if tool is None:
                 tool_result = f"错误：未注册的工具 '{tool_name}'"
             else:
-                try:
-                    tool_result = str(tool.run(tool_args))
-                except Exception as e:
-                    tool_result = f"工具执行异常：{e}"
+                # tool_result = tool.run(tool_args)
+                tool_result = execute_with_timeout(tool, tool_args)
 
             if warning_msg:
                 print(f"\n[Warning]: {warning_msg.strip()}")
@@ -118,7 +117,7 @@ class ReactLoop:
             self.messages.append(
                 {
                     "role": "tool",
-                    "content": tool_result,
+                    "content": tool_result.content or tool_result.err,
                     "tool_call_id": tool_id,
                 }
             )
@@ -283,7 +282,7 @@ if __name__ == "__main__":
     while True:
         try:
             query = input("请输入你的问题: ")
-        except (KeyboardInterrupt, EOFError):
+        except KeyboardInterrupt, EOFError:
             print("\n退出")
             break
         query = query.strip()
