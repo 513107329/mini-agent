@@ -5,7 +5,7 @@ from datetime import datetime
 from dataclasses import dataclass
 from typing import Any, Callable, Union, Optional
 
-from tools.calculator import CALCULATOR_TOOL_SCHEMA, calculator
+from tools.calculator import CALCULATOR_TOOL_SCHEMA, CalculatorTool, calculator
 from tools.get_weather import GET_WEATHER_TOOL_SCHEMA, get_weather
 
 
@@ -74,33 +74,56 @@ class BaseTool(ABC):
     def run(self, kwargs) -> ToolResult:
         pass
 
+    def get_schema(self) -> dict[str, Any]:
+        required = []
+        properties = {}
+        for param in  self.parameters:
+            prop = {
+                "type": param.type,
+                "description": param.description
+            }
+
+            if param.reqiured:
+                required.append(param.name)
+
+            if param.enum:
+                prop["enum"] = param.enum
+            if param.min_value is not None:
+                prop["min_value"] = param.min_value
+            if param.max_value is not None:
+                prop["max_value"] = param.max_value
+            if param.default is not None:
+                prop["default"] = param.default
+
+            properties[param.name] = prop
+
+        return {
+            "type": "function",
+            "function": {
+                "name": self.meta.name,
+                "description": self.meta.description,
+                "parameters": {
+                    "type": "object",
+                    "properties": properties,
+                    "required": required,
+                }
+            }
+        }
+
 
 class ToolRegistry:
     def __init__(self):
         self._tools: dict[str, BaseTool] = {}
         self._instances: dict[str, Any] = {}
 
-    @property
-    def tools(self) -> list[Callable]:
-        return [tool.func for tool in self.tool_list]
-
-    @property
-    def tool_schemas(self) -> list[dict[str, Any]]:
-        return [tool.schema for tool in self.tool_list]
-
-    def register_tool(self, tool: Tool):
-        self.tool_list.append(tool)
-
-    def get_tool(self, name: str) -> Tool | None:
-        for tool in self.tool_list:
-            if tool.name == name:
-                return tool
+    def register_tool(self, tool: BaseTool):
+        
+    def get_tool(self, name: str) -> BaseTool | None:
+        return self._instances[name] | None
 
 
 toolRegistry = ToolRegistry()
-toolRegistry.register_tool(
-    Tool(name="calculator", func=calculator, schema=CALCULATOR_TOOL_SCHEMA)
-)
+toolRegistry.register_tool(CalculatorTool)
 toolRegistry.register_tool(
     Tool(name="get_weather", func=get_weather, schema=GET_WEATHER_TOOL_SCHEMA)
 )

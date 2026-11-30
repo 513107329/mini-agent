@@ -1,5 +1,5 @@
 from datetime import datetime
-from tools.tool import ToolMetadata, ToolResult, ToolResultMeta
+from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolResult, ToolResultMeta
 from dataclasses import dataclass
 import ast
 import operator
@@ -87,29 +87,8 @@ def calculator(expression: str) -> str:
         return "计算错误：语法错误"
     except Exception as e:
         return f"计算表达式失败: {e}"
-
-
-CALCULATOR_TOOL_SCHEMA = {
-    "type": "function",
-    "function": {
-        "name": "calculator",
-        "description": "Calculate the result of a mathematical expression.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "expression": {
-                    "type": "string",
-                    "description": "The mathematical expression to calculate.",
-                },
-            },
-            "required": ["expression"],
-        },
-    },
-}
-
-
 @dataclass
-class CalculatorTool:
+class CalculatorTool(BaseTool):
     """
     A tool is a function that can be called by the LLM.
     """
@@ -124,10 +103,19 @@ class CalculatorTool:
         timeout_seconds=60,
         cost_per_use=100,
     )
+    parameters: list[ToolParameter] = [
+        ToolParameter(
+            name="expression",
+            type="string",
+            description="The mathematical expression to calculate.",
+            required=True,
+        )
+    ]
 
     def run(self, args: dict[str, Any]) -> ToolResult:
         pre = datetime.now()
         try:
+            next = datetime.now()
             result = calculator(**args)
             return ToolResult(
                 ok=True, content=result, meta=ToolResultMeta(execute_time=(next - pre))
