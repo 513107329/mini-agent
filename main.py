@@ -9,7 +9,7 @@ from providers import (
     get_provider,
     get_failover_provider,
 )
-from tools.tool import toolRegistry, ToolResult
+from tools.tool import ToolResultMeta, toolRegistry, ToolResult
 from utils.tool import execute_with_timeout
 
 
@@ -140,10 +140,16 @@ class ReactLoop:
 
             tool = toolRegistry.get_tool(tool_name)
             if tool is None:
-                tool_result = f"错误：未注册的工具 '{tool_name}'"
+                tool_str = f"错误：未注册的工具 '{tool_name}'"
+                tool_result = ToolResult(
+                    ok=False,
+                    content="",
+                    err=tool_str,
+                    meta=ToolResultMeta(execute_time=0),
+                )
             else:
                 # tool_result = tool.run(tool_args)
-                tool_result = execute_with_timeout(tool, tool_args)
+                tool_result: ToolResult = execute_with_timeout(tool, tool_args)
 
             if warning_msg:
                 print(f"\n[Warning]: {warning_msg.strip()}")
