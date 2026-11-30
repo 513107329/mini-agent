@@ -148,17 +148,17 @@ class ReactLoop:
                     meta=ToolResultMeta(execute_time=0),
                 )
             else:
-                # tool_result = tool.run(tool_args)
                 tool_result: ToolResult = execute_with_timeout(tool, tool_args)
 
+            content = tool_result.content or tool_result.err or ""
             if warning_msg:
                 print(f"\n[Warning]: {warning_msg.strip()}")
-                tool_result = str(tool_result) + warning_msg
+                content = f"{content}{warning_msg}"
 
             self.messages.append(
                 {
                     "role": "tool",
-                    "content": tool_result.content or tool_result.err,
+                    "content": content,
                     "tool_call_id": tool_id,
                 }
             )

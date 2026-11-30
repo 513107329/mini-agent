@@ -1,9 +1,10 @@
+from dataclasses import dataclass, field
 from datetime import datetime
-from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolResult, ToolResultMeta
-from dataclasses import dataclass
 import ast
 import operator
-from typing import Union, Any
+from typing import Any, Union
+
+from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolResult, ToolResultMeta
 
 BIN_OPS = {
     ast.Add: operator.add,
@@ -45,7 +46,7 @@ def eval_node(node: ast.AST) -> Union[int, float]:
         if type_op == ast.Div and right == 0:
             raise ZeroDivisionError("Division by zero")
 
-        if type_op == ast.Pow and abs(right) > 1000 or abs(left) > 1000:
+        if type_op == ast.Pow and (abs(right) > 1000 or abs(left) > 1000):
             raise ValueError("Exponent too large")
 
         op = BIN_OPS[type(node.op)]
@@ -87,46 +88,55 @@ def calculator(expression: str) -> str:
         return "计算错误：语法错误"
     except Exception as e:
         return f"计算表达式失败: {e}"
+
+
 @dataclass
 class CalculatorTool(BaseTool):
     """
     A tool is a function that can be called by the LLM.
     """
 
-    meta: ToolMetadata = ToolMetadata(
-        name="calculator",
-        version="1.0.1",
-        description="Calculate the result of a mathematical expression.",
-        category="action",
-        require_auth=False,
-        rate_limit=50,
-        timeout_seconds=60,
-        cost_per_use=100,
-    )
-    parameters: list[ToolParameter] = [
-        ToolParameter(
-            name="expression",
-            type="string",
-            description="The mathematical expression to calculate.",
-            required=True,
+    meta: ToolMetadata = field(
+        default_factory=lambda: ToolMetadata(
+            name="calculator",
+            version="1.0.1",
+            description="Calculate the result of a mathematical expression.",
+            category="action",
+            require_auth=False,
+            rate_limit=50,
+            timeout_seconds=60,
+            cost_per_use=100,
         )
-    ]
+    )
+    parameters: list[ToolParameter] = field(
+        default_factory=lambda: [
+            ToolParameter(
+                name="expression",
+                type="string",
+                description="The mathematical expression to calculate.",
+                required=True,
+            )
+        ]
+    )
 
     def run(self, args: dict[str, Any]) -> ToolResult:
         pre = datetime.now()
         try:
-            next = datetime.now()
             result = calculator(**args)
-            return ToolResult(
-                ok=True, content=result, meta=ToolResultMeta(execute_time=(next - pre))
-            )
-        except Exception as e:
-            next = datetime.now()
+            elapsed = (datetime.now() - pre).total_seconds()
             return ToolResult(
                 ok=True,
-                content="",
+                content=result,
+                err=None,
+                meta=ToolResultMeta(execute_time=elapsed),
+            )
+        except Exception as e:
+            elapsed = (datetime.now() - pre).total_seconds()
+            return ToolResult(
+                ok=False,
+                content=None,
                 err=str(e),
-                meta=ToolResultMeta(execute_time=(next - pre)),
+                meta=ToolResultMeta(execute_time=elapsed),
             )
 
 

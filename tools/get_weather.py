@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import json
 from typing import Any
@@ -48,46 +48,54 @@ def get_weather(city: str) -> str:
     weather_info = get_weather_from_api(city=city, key=amap_key)
     return weather_info
 
+
 @dataclass
 class GetWeatherTool(BaseTool):
     """
     A tool is a function that can be called by the LLM.
     """
 
-    meta: ToolMetadata = ToolMetadata(
-        name="get_weather",
-        version="1.0.1",
-        description="Get the weather of a city.",
-        category="s",
-        require_auth=False,
-        rate_limit=50,
-        timeout_seconds=60,
-        cost_per_use=100,
-    )
-    parameters: list[ToolParameter] = [
-        ToolParameter(
-            name="city",
-            type="string",
-            description="The city to get the weather of.",
-            required=True,
+    meta: ToolMetadata = field(
+        default_factory=lambda: ToolMetadata(
+            name="get_weather",
+            version="1.0.1",
+            description="Get the weather of a city.",
+            category="info",
+            require_auth=False,
+            rate_limit=50,
+            timeout_seconds=60,
+            cost_per_use=100,
         )
-    ]
+    )
+    parameters: list[ToolParameter] = field(
+        default_factory=lambda: [
+            ToolParameter(
+                name="city",
+                type="string",
+                description="The city to get the weather of.",
+                required=True,
+            )
+        ]
+    )
 
     def run(self, args: dict[str, Any]) -> ToolResult:
         pre = datetime.now()
         try:
-            next = datetime.now()
             result = get_weather(**args)
-            return ToolResult(
-                ok=True, content=result, meta=ToolResultMeta(execute_time=(next - pre))
-            )
-        except Exception as e:
-            next = datetime.now()
+            elapsed = (datetime.now() - pre).total_seconds()
             return ToolResult(
                 ok=True,
-                content="",
+                content=result,
+                err=None,
+                meta=ToolResultMeta(execute_time=elapsed),
+            )
+        except Exception as e:
+            elapsed = (datetime.now() - pre).total_seconds()
+            return ToolResult(
+                ok=False,
+                content=None,
                 err=str(e),
-                meta=ToolResultMeta(execute_time=(next - pre)),
+                meta=ToolResultMeta(execute_time=elapsed),
             )
 
 
