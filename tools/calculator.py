@@ -1,10 +1,9 @@
 from dataclasses import dataclass, field
-from datetime import datetime
 import ast
 import operator
 from typing import Any, Union
 
-from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolParameterType, ToolResult, ToolResultMeta
+from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolParameterType
 
 BIN_OPS = {
     ast.Add: operator.add,
@@ -119,26 +118,8 @@ class CalculatorTool(BaseTool):
         ]
     )
 
-    def run(self, args: dict[str, Any]) -> ToolResult:
-        args = self._correct_parameters(args)
-        pre = datetime.now()
-        try:
-            result = calculator(**args)
-            elapsed = (datetime.now() - pre).total_seconds()
-            return ToolResult(
-                ok=True,
-                content=result,
-                err=None,
-                meta=ToolResultMeta(execute_time=elapsed),
-            )
-        except Exception as e:
-            elapsed = (datetime.now() - pre).total_seconds()
-            return ToolResult(
-                ok=False,
-                content=None,
-                err=str(e),
-                meta=ToolResultMeta(execute_time=elapsed),
-            )
+    def execute(self, args: dict[str, Any]) -> str:
+        return calculator(**args)
 
 
 if __name__ == "__main__":

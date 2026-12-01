@@ -144,13 +144,13 @@ class ReactLoop:
                 tool_result = ToolResult(
                     ok=False,
                     content="",
-                    err=tool_str,
+                    error=tool_str,
                     meta=ToolResultMeta(execute_time=0),
                 )
             else:
                 tool_result: ToolResult = execute_with_timeout(tool, tool_args)
 
-            content = tool_result.content or tool_result.err or ""
+            content = tool_result.content or tool_result.error or ""
             if warning_msg:
                 print(f"\n[Warning]: {warning_msg.strip()}")
                 content = f"{content}{warning_msg}"

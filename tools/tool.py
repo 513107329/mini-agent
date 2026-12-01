@@ -1,9 +1,9 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum
 import re
-from sqlite3 import paramstyle
-from typing import Any, Literal, Optional, Union
+from typing import Any, Optional, Union
 
 
 @dataclass
@@ -32,7 +32,16 @@ class ToolMetadata:
 
 
 ToolParameterType = Enum(
-    "ToolParameterType", ["STRING", "NUMBER", "INTEGER", "BOOLEAN", "ARRAY", "OBJECT"]
+    "TOOLParameterType",
+    {
+        "STRING": "string",
+        "NUMBER": "number",
+        "INTEGER": "integer",
+        "BOOLEAN": "boolean",
+        "ARRAY": "array",
+        "OBJECT": "object",
+    },
+    type=str,
 )
 
 
@@ -57,63 +66,133 @@ class ToolResult:
 
     ok: bool
     content: str | None
-    err: str | None
+    error: str | None
     meta: ToolResultMeta
 
 
 @dataclass
 class BaseTool(ABC):
     """
-    基础的Tool模型
+    基础的Tool模型。
+
+    子类只实现 execute()；run() 统一做参数校正、必填校验、计时和结果包装。
     """
 
     meta: ToolMetadata
     parameters: list[ToolParameter] = field(default_factory=list)
 
-    @abstractmethod
     def run(self, args: dict[str, Any]) -> ToolResult:
-        pass
+        corrected, ignored = self._correct_parameters(args)
+        tip = (
+            f"（提示：已忽略未知参数 {', '.join(ignored)}）" if ignored else ""
+        )
+        pre = datetime.now()
+        try:
+            self._validate_required(corrected)
+            content = self.execute(corrected)
+            elapsed = (datetime.now() - pre).total_seconds()
+            return ToolResult(
+                ok=True,
+                content=f"{content}{tip}",
+                error=None,
+                meta=ToolResultMeta(execute_time=elapsed),
+            )
+        except Exception as e:
+            elapsed = (datetime.now() - pre).total_seconds()
+            return ToolResult(
+                ok=False,
+                content=None,
+                error=f"{e}{tip}",
+                meta=ToolResultMeta(execute_time=elapsed),
+            )
 
-    def _correct_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
-        out = dict(args)
+    @abstractmethod
+    def execute(self, args: dict[str, Any]) -> str:
+        """子类实现真正的工具逻辑，成功返回文本，失败抛异常。"""
+
+    def _validate_required(self, args: dict[str, Any]) -> None:
+        missing = []
+        for param in self.parameters:
+            if not param.required:
+                continue
+            value = args.get(param.name)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                missing.append(param.name)
+        if missing:
+            raise ValueError(f"缺少必填参数: {', '.join(missing)}")
+
+    def _correct_parameters(
+        self, args: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[str]]:
+        """类型转换 + 越界截断；未知参数剔除并返回忽略列表。"""
         spec = {p.name: p for p in self.parameters}
+        ignored_args = [name for name in args if name not in spec]
+        out: dict[str, Any] = {
+            name: value for name, value in args.items() if name in spec
+        }
+
+        def _as_number(raw: Any) -> float | None:
+            if isinstance(raw, bool):
+                return None
+            if isinstance(raw, (int, float)):
+                return float(raw)
+            if isinstance(raw, str):
+                text = raw.strip()
+                try:
+                    return float(text)
+                except ValueError:
+                    return None
+            return None
+
         for name, param in spec.items():
             if name not in out:
+                if param.default is not None:
+                    out[name] = param.default
                 continue
             value = out[name]
+
             if param.type == ToolParameterType.INTEGER:
-                if isinstance(value, float) and value.is_integer():
-                    out[name] = int(value)
-                elif isinstance(value, str) and value.strip().isdigit():
-                    out[name] = int(value.strip())
-            
-            if param.type == ToolParameterType.BOOLEAN:
+                num = _as_number(value)
+                if num is not None and float(num).is_integer():
+                    out[name] = int(num)
+
+            elif param.type == ToolParameterType.NUMBER:
+                num = _as_number(value)
+                if num is not None:
+                    out[name] = float(num)
+
+            elif param.type == ToolParameterType.BOOLEAN:
                 if isinstance(value, str):
-                    value = value.strip().lower()
-                if value in ["true", "1", "yes", "y", "t", "on"]:
-                    out[name] = True
-                elif value in ["false", "0", "no", "n", "f", "off"]:
-                    out[name] = False
-            
-            if param.min_value is not None and value < param.min_value:
-                out[name] = param.min_value
+                    lowered = value.strip().lower()
+                    if lowered in ["true", "1", "yes", "y", "t", "on"]:
+                        out[name] = True
+                    elif lowered in ["false", "0", "no", "n", "f", "off"]:
+                        out[name] = False
 
-            if param.max_value is not None and value > param.max_value:
-                out[name] = param.max_value
+            coerced = out[name]
+            if isinstance(coerced, (int, float)) and not isinstance(coerced, bool):
+                if param.min_value is not None and coerced < param.min_value:
+                    out[name] = param.min_value
+                if param.max_value is not None and coerced > param.max_value:
+                    out[name] = param.max_value
 
-            if param.pattern is not None and not re.match(param.pattern, value):
-                out[name] = value
-                
-            if param.enum and value not in param.enum:
-                out[name] = value
+            if param.pattern is not None and isinstance(out[name], str):
+                if not re.match(param.pattern, out[name]):
+                    pass  # 留给工具层报错，这里不强行改写非法字符串
 
-        return out
+            if param.enum and out[name] not in param.enum:
+                pass
+
+        return out, ignored_args
 
     def get_schema(self) -> dict[str, Any]:
         required = []
         properties = {}
         for param in self.parameters:
-            prop = {"type": param.type, "description": param.description}
+            type_value = (
+                param.type.value if isinstance(param.type, Enum) else param.type
+            )
+            prop = {"type": type_value, "description": param.description}
 
             if param.required:
                 required.append(param.name)

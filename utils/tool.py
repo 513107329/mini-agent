@@ -12,9 +12,10 @@ def execute_with_timeout(tool: BaseTool, args: dict[str, Any]) -> ToolResult:
         try:
             return future.result(timeout=timeout)
         except FuturesTimeoutError:
+            future.cancel()
             return ToolResult(
                 ok=False,
                 content=None,
-                err=f"执行超时（>{timeout}s）",
+                error=f"工具执行超过 {timeout}s 已中止，请缩小请求范围或换参数后重试",
                 meta=ToolResultMeta(execute_time=timeout),
             )
