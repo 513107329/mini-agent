@@ -6,7 +6,7 @@ import urllib.request
 import os
 from dotenv import load_dotenv
 
-from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolResult, ToolResultMeta
+from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolParameterType, ToolResult, ToolResultMeta
 
 load_dotenv()
 
@@ -71,7 +71,7 @@ class GetWeatherTool(BaseTool):
         default_factory=lambda: [
             ToolParameter(
                 name="city",
-                type="string",
+                type=ToolParameterType.STRING,
                 description="The city to get the weather of.",
                 required=True,
             )
@@ -79,6 +79,7 @@ class GetWeatherTool(BaseTool):
     )
 
     def run(self, args: dict[str, Any]) -> ToolResult:
+        args = self._correct_parameters(args)
         pre = datetime.now()
         try:
             result = get_weather(**args)

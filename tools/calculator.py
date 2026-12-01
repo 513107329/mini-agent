@@ -4,7 +4,7 @@ import ast
 import operator
 from typing import Any, Union
 
-from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolResult, ToolResultMeta
+from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolParameterType, ToolResult, ToolResultMeta
 
 BIN_OPS = {
     ast.Add: operator.add,
@@ -112,7 +112,7 @@ class CalculatorTool(BaseTool):
         default_factory=lambda: [
             ToolParameter(
                 name="expression",
-                type="string",
+                type=ToolParameterType.STRING,
                 description="The mathematical expression to calculate.",
                 required=True,
             )
@@ -120,6 +120,7 @@ class CalculatorTool(BaseTool):
     )
 
     def run(self, args: dict[str, Any]) -> ToolResult:
+        args = self._correct_parameters(args)
         pre = datetime.now()
         try:
             result = calculator(**args)

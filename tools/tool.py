@@ -1,6 +1,9 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Optional, Union
+from enum import Enum
+import re
+from sqlite3 import paramstyle
+from typing import Any, Literal, Optional, Union
 
 
 @dataclass
@@ -28,7 +31,9 @@ class ToolMetadata:
     dangerous: bool = False
 
 
-ToolParameterType = Any
+ToolParameterType = Enum(
+    "ToolParameterType", ["STRING", "NUMBER", "INTEGER", "BOOLEAN", "ARRAY", "OBJECT"]
+)
 
 
 @dataclass
@@ -68,6 +73,41 @@ class BaseTool(ABC):
     @abstractmethod
     def run(self, args: dict[str, Any]) -> ToolResult:
         pass
+
+    def _correct_parameters(self, args: dict[str, Any]) -> dict[str, Any]:
+        out = dict(args)
+        spec = {p.name: p for p in self.parameters}
+        for name, param in spec.items():
+            if name not in out:
+                continue
+            value = out[name]
+            if param.type == ToolParameterType.INTEGER:
+                if isinstance(value, float) and value.is_integer():
+                    out[name] = int(value)
+                elif isinstance(value, str) and value.strip().isdigit():
+                    out[name] = int(value.strip())
+            
+            if param.type == ToolParameterType.BOOLEAN:
+                if isinstance(value, str):
+                    value = value.strip().lower()
+                if value in ["true", "1", "yes", "y", "t", "on"]:
+                    out[name] = True
+                elif value in ["false", "0", "no", "n", "f", "off"]:
+                    out[name] = False
+            
+            if param.min_value is not None and value < param.min_value:
+                out[name] = param.min_value
+
+            if param.max_value is not None and value > param.max_value:
+                out[name] = param.max_value
+
+            if param.pattern is not None and not re.match(param.pattern, value):
+                out[name] = value
+                
+            if param.enum and value not in param.enum:
+                out[name] = value
+
+        return out
 
     def get_schema(self) -> dict[str, Any]:
         required = []
