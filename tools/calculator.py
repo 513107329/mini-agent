@@ -3,7 +3,14 @@ import ast
 import operator
 from typing import Any, Union
 
-from tools.tool import BaseTool, ToolMetadata, ToolParameter, ToolParameterType
+from tools.tool import (
+    RESPONSE_FORMAT_PARAMETER,
+    BaseTool,
+    ResponseFormatType,
+    ToolMetadata,
+    ToolParameter,
+    ToolParameterType,
+)
 
 BIN_OPS = {
     ast.Add: operator.add,
@@ -65,41 +72,54 @@ def eval_node(node: ast.AST) -> Union[int, float]:
     raise ValueError(f"Unsupported node type: {type(node)}")
 
 
-def calculator(expression: str) -> str:
-    """
-    Calculate the result of a mathematical expression.
-    """
+def calculator(
+    expression: str, response_format: str = ResponseFormatType.CONCISE.value
+) -> str:
+    """计算表达式；按 response_format 决定回传详略（仍只含有用信息）。"""
     if not expression or not expression.strip():
-        raise ValueError("Expression is required")
+        raise ValueError(
+            '缺少必填参数 expression，请传入算术表达式，如 "(23+17)*4"'
+        )
 
+    expression_str = expression.strip()
     try:
-        expression_str = expression.strip()
         node = ast.parse(expression_str, mode="eval")
         result = eval_node(node)
-
         if isinstance(result, float) and result.is_integer():
             result = int(result)
-        return str(result)
-
-    except ZeroDivisionError:
-        return "计算错误：除零错误"
-    except SyntaxError:
-        return "计算错误：语法错误"
+        result_str = str(result)
+    except ZeroDivisionError as e:
+        raise ValueError("计算错误：除数不能为 0，请修改 expression 后重试") from e
+    except SyntaxError as e:
+        raise ValueError(
+            f"计算错误：表达式语法不合法 '{expression_str}'。"
+            "请只使用数字与 + - * / // % ** 和括号。"
+        ) from e
     except Exception as e:
-        return f"计算表达式失败: {e}"
+        raise ValueError(f"计算失败：{e}。请检查 expression 后重试") from e
+
+    fmt = (response_format or ResponseFormatType.CONCISE.value).strip().lower()
+    if fmt == ResponseFormatType.DETAILED.value:
+        return f"expression={expression_str}\nresult={result_str}"
+    return result_str
 
 
 @dataclass
 class CalculatorTool(BaseTool):
-    """
-    A tool is a function that can be called by the LLM.
-    """
+    """基础算术计算器；返回值按 response_format 裁剪。"""
 
     meta: ToolMetadata = field(
         default_factory=lambda: ToolMetadata(
             name="calculator",
-            version="1.0.1",
-            description="Calculate the result of a mathematical expression.",
+            version="1.1.0",
+            description=(
+                "计算基础算术表达式的数值结果（+ - * / // % ** 与括号）。"
+                "何时用：用户明确要求算数、求值、算温差/华氏度等，且能写成纯表达式。"
+                "何时不用：概念题、写代码、查天气；无需精确计算的闲聊不要调用。"
+                "expression 只能是数字与运算符，不要写单位或函数名（如 abs、sin）。"
+                "response_format=concise 只返回结果数字；detailed 额外带回原表达式。"
+                "示例：expression=\"(23+17)*4\"；中文「二十四乘三」先写成 expression=\"24*3\"。"
+            ),
             category="action",
             require_auth=False,
             rate_limit=50,
@@ -112,14 +132,23 @@ class CalculatorTool(BaseTool):
             ToolParameter(
                 name="expression",
                 type=ToolParameterType.STRING,
-                description="The mathematical expression to calculate.",
+                description=(
+                    '待计算的算术表达式，仅含数字、括号与 + - * / // % **。'
+                    '单位不要写进表达式。示例："14-5"、"(23+17)*4"。'
+                ),
                 required=True,
-            )
+            ),
+            RESPONSE_FORMAT_PARAMETER,
         ]
     )
 
     def execute(self, args: dict[str, Any]) -> str:
-        return calculator(**args)
+        return calculator(
+            expression=args["expression"],
+            response_format=args.get(
+                "response_format", ResponseFormatType.CONCISE.value
+            ),
+        )
 
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ class ReactLoop:
         self.messages = [
             {
                 "role": "system",
-                "content": "你是助手。需要计算时调用 calculator 工具；需要天气时调用 get_weather。",
+                "content": "",
             }
         ]
         self.iter = 0

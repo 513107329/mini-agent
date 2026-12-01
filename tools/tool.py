@@ -69,6 +69,30 @@ class ToolResult:
     error: str | None
     meta: ToolResultMeta
 
+ResponseFormatType = Enum(
+    "ResponseFormatType",
+    {
+        "DETAILED": "detailed",
+        "CONCISE": "concise",
+    },
+    type=str,
+)
+
+# 各工具可复用的 response_format 参数定义
+RESPONSE_FORMAT_PARAMETER = ToolParameter(
+    name="response_format",
+    type=ToolParameterType.STRING,
+    description=(
+        "返回给模型的详细程度。"
+        "concise：只返回关键字段，省 token；"
+        "detailed：返回更完整的有用字段（仍不是原始 API JSON）。"
+        "默认 concise。"
+    ),
+    required=False,
+    default=ResponseFormatType.CONCISE.value,
+    enum=[ResponseFormatType.CONCISE.value, ResponseFormatType.DETAILED.value],
+)
+
 
 @dataclass
 class BaseTool(ABC):
