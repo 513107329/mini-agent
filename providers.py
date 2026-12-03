@@ -10,7 +10,7 @@ from openai import (
     OpenAI,
     RateLimitError,
 )
-from tools.tool import toolRegistry
+from tools.registry import toolRegistry
 
 # OpenAI 兼容厂商（换 config 即可）
 OPENAI_COMPAT_PROVIDERS = ("deepseek", "kimi")

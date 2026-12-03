@@ -134,6 +134,13 @@ class BaseTool(ABC):
     def execute(self, args: dict[str, Any]) -> str:
         """子类实现真正的工具逻辑，成功返回文本，失败抛异常。"""
 
+    def confirm(self, args: dict[str, Any]) -> bool:
+        """
+        执行前的人工确认。在调用线程（主线程）中运行，不占用工具超时时间。
+        默认无需确认；需要确认的工具覆盖此方法。
+        """
+        return True
+
     def _validate_required(self, args: dict[str, Any]) -> None:
         missing = []
         for param in self.parameters:
@@ -285,11 +292,3 @@ class ToolRegistry:
 
     def get_tool_category_tools(self, category: str) -> list[str]:
         return self._categories[category]
-
-
-from tools.calculator import CalculatorTool
-from tools.get_weather import GetWeatherTool
-
-toolRegistry = ToolRegistry()
-toolRegistry.register_tool(CalculatorTool)
-toolRegistry.register_tool(GetWeatherTool)

@@ -9,7 +9,8 @@ from providers import (
     get_provider,
     get_failover_provider,
 )
-from tools.tool import ToolResultMeta, toolRegistry, ToolResult
+from tools.tool import ToolResultMeta, ToolResult
+from tools.registry import toolRegistry
 from utils.tool import execute_with_timeout
 
 
@@ -24,7 +25,7 @@ class StopReason(str, Enum):
 
 
 Budget = {
-    "max_tokens_budget": 1500
+    "max_tokens_budget": 15000
 }
 
 class ReactLoop:
@@ -32,7 +33,7 @@ class ReactLoop:
         self,
         failover: str | None = None,
         provider: str | None = None,
-        max_iter: int = 3,
+        max_iter: int = 10,
         verbose: bool = False,
         no_stream: bool = False
     ):
@@ -320,7 +321,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--failover", help="多provider执行失败切换provider", default=None
     )
-    parser.add_argument("--max-iter", help="最大执行轮数", type=int, default=3)
+    parser.add_argument("--max-iter", help="最大执行轮数", type=int, default=10)
     parser.add_argument(
         "--no-stream",
         help="关闭流式输出",
