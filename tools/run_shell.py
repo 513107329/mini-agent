@@ -15,13 +15,13 @@ import subprocess
 from typing import Any, Callable
 from dotenv import load_dotenv
 
-# from tools.tool import (
-#     BaseTool,
-#     ToolMetadata,
-#     ToolParameter,
-#     ToolParameterType,
-# )
-# from utils.file import ask_for_dangerous_operation, ask_yes_no, resolve_in_project
+from tools.tool import (
+    BaseTool,
+    ToolMetadata,
+    ToolParameter,
+    ToolParameterType,
+)
+from utils.file import ask_for_dangerous_operation, ask_yes_no, resolve_in_project
 
 load_dotenv()
 
@@ -241,52 +241,52 @@ def run_shell(cmd: str) -> str:
     return _format_result(result.returncode, result.stdout, result.stderr)
 
 
-# @dataclass
-# class RunShellTool(BaseTool):
-#     """执行 shell 命令。"""
+@dataclass
+class RunShellTool(BaseTool):
+    """执行 shell 命令。"""
 
-#     meta: ToolMetadata = field(
-#         default_factory=lambda: ToolMetadata(
-#             name="run_shell",
-#             version="1.0.0",
-#             description=(
-#                 "执行 shell 命令，并返回给用户执行结果。"
-#                 "何时用：希望执行某个 shell 命令时使用，白名单命令（如 ls / cat / grep / python / git status），按 shlex.split 后的第一个 token 判断。"
-#                 "何时不用：命令不在白名单内，或命令不在项目目录内时不使用。拒绝 ;、&&、|、反引号、$() 等拼接符号。"
-#                 "出错时：命令不存在时，告知用户命令不存在；命令超时时，告知用户已终止。"
-#             ),
-#             category="info",
-#             require_auth=False,
-#             rate_limit=50,
-#             dangerous=True,
-#             timeout_seconds=60,
-#             cost_per_use=0,
-#         )
-#     )
-#     parameters: list[ToolParameter] = field(
-#         default_factory=lambda: [
-#             ToolParameter(
-#                 name="cmd",
-#                 type=ToolParameterType.STRING,
-#                 description="""
-#                 shell 命令，如「ls -l」;
-#                 只接受白名单命令（如 ls / cat / grep / python / git status）,按 shlex.split 后的第一个 token 判断；
-#                 拒绝 `;`、`&&`、`|`、反引号、`$()` 等拼接，或者拆开逐段检查""",
-#                 required=True,
-#             )
-#         ]
-#     )
+    meta: ToolMetadata = field(
+        default_factory=lambda: ToolMetadata(
+            name="run_shell",
+            version="1.0.0",
+            description=(
+                "执行 shell 命令，并返回给用户执行结果。"
+                "何时用：希望执行某个 shell 命令时使用，白名单命令（如 ls / cat / grep / python / git status），按 shlex.split 后的第一个 token 判断。"
+                "何时不用：命令不在白名单内，或命令不在项目目录内时不使用。拒绝 ;、&&、|、反引号、$() 等拼接符号。"
+                "出错时：命令不存在时，告知用户命令不存在；命令超时时，告知用户已终止。"
+            ),
+            category="action",
+            require_auth=False,
+            rate_limit=50,
+            dangerous=True,
+            timeout_seconds=60,
+            cost_per_use=0,
+        )
+    )
+    parameters: list[ToolParameter] = field(
+        default_factory=lambda: [
+            ToolParameter(
+                name="cmd",
+                type=ToolParameterType.STRING,
+                description="""
+                shell 命令，如「ls -l」;
+                只接受白名单命令（如 ls / cat / grep / python / git status）,按 shlex.split 后的第一个 token 判断；
+                拒绝 `;`、`&&`、`|`、反引号、`$()` 等拼接，或者拆开逐段检查""",
+                required=True,
+            )
+        ]
+    )
 
-#     def confirm(self, args: dict[str, Any]) -> bool:
-#         # 先校验，再提问：路径越界、是目录等情况直接报错，不让用户白答一次
-#         self._validate_required(args)
-#         cmd = args["cmd"]
-#         return ask_yes_no(f"确认是否执行 {cmd} 命令？")
+    def confirm(self, args: dict[str, Any]) -> bool:
+        # 先校验，再提问：路径越界、是目录等情况直接报错，不让用户白答一次
+        self._validate_required(args)
+        cmd = args["cmd"]
+        return ask_yes_no(f"确认是否执行 {cmd} 命令？")
 
-#     def execute(self, args: dict[str, Any]) -> str:
-#         return run_shell(
-#             cmd=args["cmd"],
-#         )
+    def execute(self, args: dict[str, Any]) -> str:
+        return run_shell(
+            cmd=args["cmd"],
+        )
 
 
 if __name__ == "__main__":
