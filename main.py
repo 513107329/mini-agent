@@ -2,6 +2,7 @@ import argparse
 from difflib import SequenceMatcher
 from enum import Enum
 import json
+import re
 import time
 from providers import (
     ChatResponse,
@@ -24,9 +25,8 @@ class StopReason(str, Enum):
     ERROR = "error"
 
 
-Budget = {
-    "max_tokens_budget": 15000
-}
+Budget = {"max_tokens_budget": 15000}
+
 
 class ReactLoop:
     def __init__(
@@ -35,9 +35,14 @@ class ReactLoop:
         provider: str | None = None,
         max_iter: int = 10,
         verbose: bool = False,
-        no_stream: bool = False
+        no_stream: bool = False,
+        enable_routing: bool = True,
     ):
         self.max_iter = max_iter
+        self.enable_routing = enable_routing
+        self.routed_tools: list[dict] | None = None  # 本次任务路由后的工具 schema
+        self.last_route_categories: list[str] | None = None
+        self.last_route_tokens: int = 0
         self.verbose = verbose
         self.no_stream = no_stream
         self.messages = [
@@ -67,7 +72,9 @@ class ReactLoop:
         self.last_assistant_content = ""
         self.start_time = 0.0
 
-    def _check_text_convergence(self, content: str | None, threshold: float = 0.9) -> bool:
+    def _check_text_convergence(
+        self, content: str | None, threshold: float = 0.9
+    ) -> bool:
         """检测连续两轮助手文本回复是否高度相似（排除空文本）"""
         curr = (content or "").strip()
         if not curr:
@@ -187,6 +194,72 @@ class ReactLoop:
 
         return self._execute_tool_calls(result.tool_calls)
 
+    def _route_tools(self, input_str: str) -> list[dict]:
+        """意图路由：先用一次便宜的调用判断工具类别，只返回该类工具的 schema。
+
+        任何失败（调用异常、解析失败、类别不存在、空数组）都回退到全量工具，保证不会因路由而不可用。
+        """
+        all_schemas = toolRegistry.tool_schemas
+        self.last_route_categories = None
+        self.last_route_tokens = 0
+        if not self.enable_routing:
+            return all_schemas
+
+        valid = toolRegistry.get_tool_categories()
+        catalog = "\n".join(
+            f"- {c}: {', '.join(toolRegistry.get_tool_category_tools(c))}"
+            for c in valid
+        )
+        system_prompt = (
+            "你是工具路由器。根据用户输入，从下面的工具类别中选出完成任务可能需要的类别。\n"
+            f"工具类别及其包含的工具：\n{catalog}\n"
+            "要求：只返回 JSON 字符串数组，如 [\"search\"]；可多选；"
+            "闲聊或不需要工具时返回 []；不要输出任何其他内容。"
+        )
+
+        before = self.provider.usage_tracker.total.total_token
+        try:
+            resp = self.provider.chat(
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": input_str},
+                ],
+                temperature=0,
+            )
+        except Exception as e:
+            if self.verbose:
+                print(f"[Route] 路由调用失败，回退全量工具: {e}")
+            return all_schemas
+        self.last_route_tokens = self.provider.usage_tracker.total.total_token - before
+
+        # 容错解析：模型可能包 ```json 代码块或多余文字，只取第一个 [...]
+        match = re.search(r"\[.*?\]", resp.content or "", re.S)
+        try:
+            raw = json.loads(match.group(0)) if match else None
+        except json.JSONDecodeError:
+            raw = None
+        if not isinstance(raw, list):
+            if self.verbose:
+                print(f"[Route] 解析失败({resp.content!r})，回退全量工具")
+            return all_schemas
+
+        categories = [c for c in raw if isinstance(c, str) and c in valid]
+        self.last_route_categories = categories
+        if not categories:
+            # [] 表示不需要工具；但保险起见仍回退全量，避免漏路由导致模型无工具可用
+            if self.verbose:
+                print("[Route] 未命中任何类别，回退全量工具")
+            return all_schemas
+
+        tools = toolRegistry.filter_tool_schemas(categories=categories)
+        if self.verbose:
+            names = [t["function"]["name"] for t in tools]
+            print(
+                f"[Route] 类别={categories} 工具={names} "
+                f"({len(tools)}/{len(all_schemas)}) 路由耗 token={self.last_route_tokens}"
+            )
+        return tools
+
     def run(self, input_str: str, timeout_s: float = 60.0) -> tuple[StopReason, str]:
         """
         执行 react loop
@@ -196,11 +269,18 @@ class ReactLoop:
         start_tokens = self.provider.usage_tracker.total.total_token
         self.messages.append({"role": "user", "content": input_str})
 
+        # 每次任务只路由一次，结果在整个 ReAct 循环（流式/非流式）里复用
+        self.routed_tools = self._route_tools(input_str)
+
         while True:
             try:
-                task_tokens = self.provider.usage_tracker.total.total_token - start_tokens
+                task_tokens = (
+                    self.provider.usage_tracker.total.total_token - start_tokens
+                )
                 if task_tokens > Budget["max_tokens_budget"]:
-                    budget_msg = f"超出预算 ({task_tokens} > {Budget['max_tokens_budget']})"
+                    budget_msg = (
+                        f"超出预算 ({task_tokens} > {Budget['max_tokens_budget']})"
+                    )
                     self.messages.append({"role": "assistant", "content": budget_msg})
                     self._reset_loop_state()
                     return (StopReason.BUDGET, budget_msg)
@@ -213,7 +293,9 @@ class ReactLoop:
                     return (StopReason.TIMEOUT, timeout_msg)
 
                 if self.iter >= self.max_iter:
-                    max_iter_msg = f"已超出最大迭代轮数 ({self.max_iter})，任务强制终止。"
+                    max_iter_msg = (
+                        f"已超出最大迭代轮数 ({self.max_iter})，任务强制终止。"
+                    )
                     self.messages.append({"role": "assistant", "content": max_iter_msg})
                     self._reset_loop_state()
                     return (StopReason.MAX_ITER, max_iter_msg)
@@ -225,7 +307,7 @@ class ReactLoop:
                 if self.no_stream:
                     result = self.provider.chat(
                         messages=self.messages,
-                        tools=toolRegistry.tool_schemas,
+                        tools=self.routed_tools,
                         temperature=0.3,
                     )
                     if not result.tool_calls:
@@ -245,7 +327,7 @@ class ReactLoop:
                         return break_msg
                 else:
                     response = self.provider.chat_stream(
-                        messages=self.messages, tools=toolRegistry.tool_schemas
+                        messages=self.messages, tools=self.routed_tools
                     )
                     acc = {}
                     content = ""
@@ -321,7 +403,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--failover", help="多provider执行失败切换provider", default=None
     )
-    parser.add_argument("--max-iter", help="最大执行轮数", type=int, default=10)
+    parser.add_argument("--max-iter", help="最大执行轮数", type=int, default=15)
     parser.add_argument(
         "--no-stream",
         help="关闭流式输出",
@@ -334,6 +416,12 @@ if __name__ == "__main__":
         type=str_to_bool,
         default=False,
     )
+    parser.add_argument(
+        "--routing",
+        help="是否启用意图路由（先判类别再只注入该类工具），用于前后对比",
+        type=str_to_bool,
+        default=True,
+    )
     parser.add_argument("--query", help="用户的输入", default="")
 
     args = parser.parse_args()
@@ -344,12 +432,13 @@ if __name__ == "__main__":
         max_iter=args.max_iter,
         verbose=args.verbose,
         no_stream=args.no_stream,
+        enable_routing=args.routing,
     )
 
     while True:
         try:
             query = input("请输入你的问题: ")
-        except (KeyboardInterrupt, EOFError):
+        except KeyboardInterrupt, EOFError:
             print("\n退出")
             break
 

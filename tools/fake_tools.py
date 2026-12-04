@@ -26,7 +26,7 @@ class GetForecastTool(BaseTool):
                 "何时用：用户明确问明天、后天、周末或未来几天的天气预报。"
                 "何时不用：查询当前实时天气或今天即时气温时请改用 get_weather。"
             ),
-            category="info",
+            category="search",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -71,7 +71,7 @@ class GetAirQualityTool(BaseTool):
                 "何时用：用户明确询问空气质量、雾霾、PM2.5 或 AQI。"
                 "何时不用：只询问气温、晴雨或风力时不要调用。"
             ),
-            category="info",
+            category="search",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -106,7 +106,7 @@ class GetHistoricalWeatherTool(BaseTool):
                 "何时用：用户指定了过去的日期（如去年今天、2025-10-01）查询历史天气。"
                 "何时不用：查询今天或实时的天气请使用 get_weather。"
             ),
-            category="info",
+            category="search",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -146,7 +146,7 @@ class UnitConverterTool(BaseTool):
                 "何时用：需要把一个数值从某个单位直接换算成另一个单位。"
                 "何时不用：做纯四则运算、求差值或乘除请使用 calculator。"
             ),
-            category="action",
+            category="calculate",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -195,7 +195,7 @@ class CurrencyConverterTool(BaseTool):
                 "何时用：涉及不同国家货币金额兑换时。"
                 "何时不用：普通加减乘除运算请使用 calculator。"
             ),
-            category="info",
+            category="calculate",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -244,7 +244,7 @@ class StatisticsSummaryTool(BaseTool):
                 "何时用：用户给出一组多个数字并要求统计汇总指标。"
                 "何时不用：只有两个数相加减乘除或单一算式求值时用 calculator。"
             ),
-            category="action",
+            category="calculate",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -278,7 +278,7 @@ class SearchFilesTool(BaseTool):
                 "何时用：不知道内容在哪份文件里，需要先按关键字定位。"
                 "何时不用：已知具体文件路径需要读取全文时用 read_file。"
             ),
-            category="info",
+            category="action",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -319,7 +319,7 @@ class ListDirectoryTool(BaseTool):
                 "何时用：查看某个文件夹里有哪些文件。"
                 "何时不用：需要读取文件内容请用 read_file。"
             ),
-            category="info",
+            category="action",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,
@@ -354,7 +354,7 @@ class GetFileMetadataTool(BaseTool):
                 "何时用：只关心文件有多大、多少行或何时修改，不需要读正文。"
                 "何时不用：需要总结或查看文件具体内容时请用 read_file。"
             ),
-            category="info",
+            category="action",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=30,

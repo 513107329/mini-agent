@@ -280,6 +280,18 @@ class ToolRegistry:
             self._instances[name] = self._tools[name]()
         return self._instances[name]
 
+    def filter_tool_schemas(
+        self, categories: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """按类别过滤工具 schema；categories 为 None 或为空时返回全量工具。"""
+        if not categories:
+            return [instance.get_schema() for instance in self._instances.values()]
+        return [
+            instance.get_schema()
+            for instance in self._instances.values()
+            if instance.meta.category in categories
+        ]
+
     @property
     def tool_schemas(self) -> list[dict[str, Any]]:
         return [instance.get_schema() for instance in self._instances.values()]
