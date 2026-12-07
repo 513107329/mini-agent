@@ -27,6 +27,7 @@ class ProviderConfig:
 
     name: str
     api_key: str
+    max_retry: int
     base_url: str
     timeout: int
     model_name: str
@@ -157,7 +158,7 @@ def _env(key: str, default: str | None = None) -> str:
     return value.strip()
 
 
-def _load_config(name: str) -> ProviderConfig:
+def _load_config(name: str, max_retry: int) -> ProviderConfig:
     """
     Load a provider configuration.
     """
@@ -182,6 +183,7 @@ def _load_config(name: str) -> ProviderConfig:
 
     return ProviderConfig(
         name=name,
+        max_retry=max_retry,
         api_key=api_key,
         base_url=base_url,
         timeout=int(timeout),
@@ -271,43 +273,54 @@ class OpenAiCompatibleProvider(BaseProvider):
         temperature: float = 0.7,
         tool_choice: str | dict[str, Any] = "auto",
     ) -> str:
-        kwargs = {
-            "model": self.config.model_name,
-            "messages": messages,
-            "temperature": temperature,
-            "stream": False,
-        }
+        retry_time = 0
+        while self.config.max_retry >= retry_time:
+            try:
+                kwargs = {
+                    "model": self.config.model_name,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "stream": False,
+                }
 
-        if tools and len(tools) > 0:
-            kwargs["tools"] = tools
-            kwargs["tool_choice"] = tool_choice
+                if tools and len(tools) > 0:
+                    kwargs["tools"] = tools
+                    kwargs["tool_choice"] = tool_choice
 
-        response = self.client.chat.completions.create(**kwargs)
+                response = self.client.chat.completions.create(**kwargs)
 
-        response_message = response.choices[0].message
+                response_message = response.choices[0].message
 
-        tool_calls: list[ToolCallRequest] = []
+                tool_calls: list[ToolCallRequest] = []
 
-        if response_message.tool_calls and len(response_message.tool_calls) > 0:
-            for tc in response_message.tool_calls:
-                tool_calls.append(
-                    ToolCallRequest(
-                        tool_id=tc.id,
-                        tool_name=tc.function.name,
-                        tool_args=tc.function.arguments or "{}",
-                    )
+                if response_message.tool_calls and len(response_message.tool_calls) > 0:
+                    for tc in response_message.tool_calls:
+                        tool_calls.append(
+                            ToolCallRequest(
+                                tool_id=tc.id,
+                                tool_name=tc.function.name,
+                                tool_args=tc.function.arguments or "{}",
+                            )
+                        )
+
+                usage = self._extract_usage(response)
+                self.usage_tracker.add_record(usage)
+
+                response = ChatResponse(
+                    content=response_message.content,
+                    tool_calls=tool_calls,
+                    usage=usage,
+                    provider_name=self.config.name,
                 )
+                return response
+            except Exception as e:
+                if _is_failoverable(e):
+                    sleep(pow(2, retry_time))
+                    retry_time = retry_time + 1
+                    continue
+                else:
+                    raise e
 
-        usage = self._extract_usage(response)
-        self.usage_tracker.add_record(usage)
-
-        response = ChatResponse(
-            content=response_message.content,
-            tool_calls=tool_calls,
-            usage=usage,
-            provider_name=self.config.name,
-        )
-        return response
 
     def chat_stream(
         self,
@@ -316,31 +329,41 @@ class OpenAiCompatibleProvider(BaseProvider):
         temperature: float = 0.7,
         tool_choice: str | dict[str, Any] = "auto",
     ) -> Iterator[dict]:
-        kwargs = {
-            "model": self.config.model_name,
-            "messages": messages,
-            "temperature": temperature,
-            "stream": True,
-            "stream_options": {"include_usage": True}
-        }
+        retry_time = 0
+        while self.config.max_retry >= retry_time:
+            try:
+                kwargs = {
+                    "model": self.config.model_name,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "stream": True,
+                    "stream_options": {"include_usage": True}
+                }
 
-        if tools and len(tools) > 0:
-            kwargs["tools"] = tools
-            kwargs["tool_choice"] = tool_choice
+                if tools and len(tools) > 0:
+                    kwargs["tools"] = tools
+                    kwargs["tool_choice"] = tool_choice
 
-        response = self.client.chat.completions.create(**kwargs)
-        final_usage: Optional[TokenUsage] = None
-        for chunk in response:
-            if getattr(chunk, "usage", None) is not None:
-                final_usage = self._extract_usage(chunk)
-            if not chunk.choices:
-                continue
-            yield chunk.choices[0].delta
+                response = self.client.chat.completions.create(**kwargs)
+                final_usage: Optional[TokenUsage] = None
+                for chunk in response:
+                    if getattr(chunk, "usage", None) is not None:
+                        final_usage = self._extract_usage(chunk)
+                    if not chunk.choices:
+                        continue
+                    yield chunk.choices[0].delta
 
-        self.usage_tracker.add_record(final_usage)
+                self.usage_tracker.add_record(final_usage)
+            except Exception as e:
+                if _is_failoverable(e):
+                    sleep(pow(2, retry_time))
+                    retry_time = retry_time + 1
+                    continue
+                else:
+                    raise e
 
 
-def get_provider(name: str) -> BaseProvider:
+def get_provider(name: str, max_retry: int) -> BaseProvider:
     """
     Get a provider by name.
     """
@@ -351,7 +374,7 @@ def get_provider(name: str) -> BaseProvider:
         raise ValueError(f"Unsupported provider: {chosen}")
 
     if chosen in OPENAI_COMPAT_PROVIDERS:
-        return OpenAiCompatibleProvider(_load_config(name))
+        return OpenAiCompatibleProvider(_load_config(name, max_retry))
     # elif chosen in NATIVE_PROVIDERS:
     #     return NativeProvider(_load_config(name))
 

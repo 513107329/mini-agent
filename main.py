@@ -296,6 +296,7 @@ class ReactLoop:
                     break_msg = self._handle_tool_turn(result)
                     if break_msg is not None:
                         return break_msg
+            except APIStatusError as e:
 
             except KeyboardInterrupt:
                 self._reset_loop_state()
@@ -322,6 +323,7 @@ if __name__ == "__main__":
         "--failover", help="多provider执行失败切换provider", default=None
     )
     parser.add_argument("--max-iter", help="最大执行轮数", type=int, default=10)
+    parser.add_argument("--max-retry", help="最大重试次数", type=int, default=3)
     parser.add_argument(
         "--no-stream",
         help="关闭流式输出",
@@ -375,7 +377,7 @@ if __name__ == "__main__":
                     print("请输入正确的provider")
                     continue
                 try:
-                    switch_provider = get_provider(name=arg)
+                    switch_provider = get_provider(name=arg, args.max_retry)
                     react_loop.provider = switch_provider
                     print(f"切换成功: {switch_provider.config.name}")
                 except Exception as e:

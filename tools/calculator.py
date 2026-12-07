@@ -1,15 +1,17 @@
 from dataclasses import dataclass, field
+from datetime import datetime
 import ast
 import operator
-from typing import Any, Union
+from typing import Any, Literal, Union
+
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from tools.tool import (
-    RESPONSE_FORMAT_PARAMETER,
     BaseTool,
     ResponseFormatType,
     ToolMetadata,
-    ToolParameter,
-    ToolParameterType,
+    ToolResult,
+    ToolResultMeta,
 )
 
 BIN_OPS = {
@@ -104,6 +106,47 @@ def calculator(
     return result_str
 
 
+class CalculatorParams(BaseModel):
+    """CalculatorTool 的输入参数校验模型。"""
+
+    expression: str = Field(
+        ...,
+        description=(
+            '待计算的算术表达式，仅含数字、括号与 + - * / // % **。'
+            '单位不要写进表达式。示例："14-5"、"(23+17)*4"。'
+        ),
+    )
+    response_format: Literal["concise", "detailed"] = Field(
+        default=ResponseFormatType.CONCISE.value,
+        description=(
+            "返回给模型的详细程度。"
+            "concise：只返回关键字段，省 token；"
+            "detailed：返回更完整的有用字段（仍不是原始 API JSON）。"
+            "默认 concise。"
+        ),
+    )
+
+    @field_validator("expression")
+    @classmethod
+    def validate_expression(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError(
+                '缺少必填参数 expression，请传入算术表达式，如 "(23+17)*4"'
+            )
+        return stripped
+
+    @field_validator("response_format", mode="before")
+    @classmethod
+    def normalize_response_format(cls, v: Any) -> Any:
+        if v is None:
+            return ResponseFormatType.CONCISE.value
+        if isinstance(v, str):
+            stripped = v.strip().lower()
+            return stripped or ResponseFormatType.CONCISE.value
+        return v
+
+
 @dataclass
 class CalculatorTool(BaseTool):
     """基础算术计算器；返回值按 response_format 裁剪。"""
@@ -127,20 +170,66 @@ class CalculatorTool(BaseTool):
             cost_per_use=100,
         )
     )
-    parameters: list[ToolParameter] = field(
-        default_factory=lambda: [
-            ToolParameter(
-                name="expression",
-                type=ToolParameterType.STRING,
-                description=(
-                    '待计算的算术表达式，仅含数字、括号与 + - * / // % **。'
-                    '单位不要写进表达式。示例："14-5"、"(23+17)*4"。'
-                ),
-                required=True,
-            ),
-            RESPONSE_FORMAT_PARAMETER,
-        ]
-    )
+
+    def get_schema(self) -> dict[str, Any]:
+        raw_schema = CalculatorParams.model_json_schema()
+        properties = {
+            name: {k: v for k, v in prop.items() if k != "title"}
+            for name, prop in raw_schema.get("properties", {}).items()
+        }
+        parameters: dict[str, Any] = {
+            "type": "object",
+            "properties": properties,
+            "required": raw_schema.get("required", []),
+        }
+        if "$defs" in raw_schema:
+            parameters["$defs"] = raw_schema["$defs"]
+        return {
+            "type": "function",
+            "function": {
+                "name": self.meta.name,
+                "description": self.meta.description,
+                "parameters": parameters,
+            },
+        }
+
+    def run(self, args: dict[str, Any]) -> ToolResult:
+        known = set(CalculatorParams.model_fields.keys())
+        ignored = [name for name in args if name not in known]
+        filtered = {name: value for name, value in args.items() if name in known}
+        tip = f"（提示：已忽略未知参数 {', '.join(ignored)}）" if ignored else ""
+
+        pre = datetime.now()
+        try:
+            validated = CalculatorParams.model_validate(filtered)
+            content = self.execute(validated.model_dump())
+            elapsed = (datetime.now() - pre).total_seconds()
+            return ToolResult(
+                ok=True,
+                content=f"{content}{tip}",
+                error=None,
+                meta=ToolResultMeta(execute_time=elapsed),
+            )
+        except ValidationError as e:
+            details = "; ".join(
+                f"{'.'.join(str(loc) for loc in err['loc']) or 'args'}: {err['msg']}"
+                for err in e.errors()
+            )
+            elapsed = (datetime.now() - pre).total_seconds()
+            return ToolResult(
+                ok=False,
+                content=None,
+                error=f"参数校验失败: {details}{tip}",
+                meta=ToolResultMeta(execute_time=elapsed),
+            )
+        except Exception as e:
+            elapsed = (datetime.now() - pre).total_seconds()
+            return ToolResult(
+                ok=False,
+                content=None,
+                error=f"{e}{tip}",
+                meta=ToolResultMeta(execute_time=elapsed),
+            )
 
     def execute(self, args: dict[str, Any]) -> str:
         return calculator(
