@@ -163,7 +163,7 @@ class CalculatorTool(BaseTool):
                 "response_format=concise 只返回结果数字；detailed 额外带回原表达式。"
                 "示例：expression=\"(23+17)*4\"；中文「二十四乘三」先写成 expression=\"24*3\"。"
             ),
-            category="action",
+            category="calculate",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=60,

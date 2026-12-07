@@ -121,7 +121,7 @@ class GetWeatherTool(BaseTool):
                 "返回已精简：默认 concise 只含地点/天气/气温；detailed 额外含风向风力湿度等。"
                 "温度单位为摄氏度℃。示例：city=\"北京\"，response_format=\"concise\"。"
             ),
-            category="info",
+            category="search",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=60,

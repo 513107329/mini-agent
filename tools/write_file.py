@@ -50,7 +50,7 @@ class WriteFileTool(BaseTool):
                 "何时不用：当路径不在项目目录内，或路径指向一个目录时不使用。"
                 "出错时：写入失败时，告知用户写入错误，并询问用户是否重试。用户拒绝确认时，告知用户已取消，不要重复尝试。"
             ),
-            category="write",
+            category="action",
             require_auth=False,
             rate_limit=50,
             dangerous=True,

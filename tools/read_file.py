@@ -45,7 +45,7 @@ class ReadFileTool(BaseTool):
                 "何时不用：文件不存在，或路径不在项目目录内时不使用。"
                 "出错时：文件不存在时，查找是否有相近的文件名，并告知用户是否要操作该文件。"
             ),
-            category="info",
+            category="action",
             require_auth=False,
             rate_limit=50,
             timeout_seconds=60,
