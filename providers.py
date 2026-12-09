@@ -2,6 +2,7 @@ from abc import abstractmethod
 from asyncio import streams
 from dataclasses import dataclass, field
 import os
+import time
 from typing import Any, Iterator, Optional
 from openai import (
     APIConnectionError,
@@ -252,7 +253,6 @@ class OpenAiCompatibleProvider(BaseProvider):
         )
 
     def _extract_usage(self, response: any) -> TokenUsage | None:
-        print("usage", response)
         usage = getattr(response, "usage", None)
 
         if usage is None:
@@ -315,7 +315,7 @@ class OpenAiCompatibleProvider(BaseProvider):
                 return response
             except Exception as e:
                 if _is_failoverable(e):
-                    sleep(pow(2, retry_time))
+                    time.sleep(pow(2, retry_time))
                     retry_time = retry_time + 1
                     continue
                 else:
