@@ -42,7 +42,7 @@ class ReactLoop:
         self.start_time: float = 0.0
 
         if failover is not None:
-            self.provider = get_failover_provider(names=failover)
+            self.provider = get_failover_provider(names=failover.split(","), max_retry=max_retry)
         elif provider is not None:
             self.provider = get_provider(name=provider, max_retry=max_retry)
         else:

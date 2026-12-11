@@ -356,7 +356,7 @@ class OpenAiCompatibleProvider(BaseProvider):
                 self.usage_tracker.add_record(final_usage)
             except Exception as e:
                 if _is_failoverable(e):
-                    sleep(pow(2, retry_time))
+                    time.sleep(pow(2, retry_time))
                     retry_time = retry_time + 1
                     continue
                 else:
@@ -392,14 +392,15 @@ def _is_failoverable(exc: BaseException) -> bool:
     return False
 
 
-def get_failover_provider(names: list) -> FailoverProvider:
-    providers = [get_provider(name) for name in names]
+def get_failover_provider(names: list, max_retry: int) -> FailoverProvider:
+    print('names', names)
+    providers = [get_provider(name, max_retry) for name in names]
     return FailoverProvider(providers)
 
 
 class FailoverProvider(BaseProvider):
-    def __init__(self, providers: BaseProvider):
-        super().__init__(providers.config)
+    def __init__(self, providers: list[BaseProvider]):
+        super().__init__(providers[0].config)
         self.providers = providers
         self._active_index = 0
 

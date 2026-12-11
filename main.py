@@ -1,10 +1,22 @@
 import argparse
+from enum import Enum
 from agent.react import ReactLoop
-from agent.types import StopReason
 from providers import (
     get_provider
 )
 
+
+class StopReason(str, Enum):
+    INTERRUPTED = "interrupted"
+    COMPLETED = "completed"
+    BUDGET = "budget"
+    TIMEOUT = "timeout"
+    CONVERGED = "converged"
+    MAX_ITER = "max_iter"
+    ERROR = "error"
+
+
+Budget = {"max_tokens_budget": 15000}
 
 def str_to_bool(value: str) -> bool:
     normalized = value.strip().lower()
@@ -58,7 +70,7 @@ if __name__ == "__main__":
     while True:
         try:
             query = input("请输入你的问题: ")
-        except (KeyboardInterrupt, EOFError):
+        except KeyboardInterrupt, EOFError:
             print("\n退出")
             break
 

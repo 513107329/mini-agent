@@ -175,9 +175,6 @@ PLANNING_COVERAGE_PROMPT = """
 当前综合结果：
 {current_synthesis}
 
-已覆盖区域：
-{covered_areas}
-
 计划概览：
 {plan_overview}
 
@@ -243,7 +240,7 @@ PLANNING_SUBTASK_EXECUTION_PROMPT = """
 要求：
 1. 需要工具时调用工具
 2. 最终只返回 JSON：{{"result": "本子任务的结论摘要"}}
-3. result 写清楚结论，不要贴大量原始材料
+3. result 写清楚结论，不要贴大量原始材料，字数在1500字以内
 """
 
 PLANNING_GENERATE_SUBQUERY_PROMPT = """
@@ -293,6 +290,7 @@ PLANNING_SUBQUERY_EXECUTION_PROMPT = """
 要求：
 1. 需要工具时调用工具
 2. 最终只返回 JSON：{{"result": "本子查询的结论摘要"}}
+3. result 写清楚结论，不要贴大量原始材料，字数在1500字以内
 """
 
 PLANNING_SYNTHESIS_PROMPT = """
