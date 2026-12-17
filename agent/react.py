@@ -6,6 +6,7 @@ from agent.types import Budget, StopReason
 from providers import ChatResponse, ToolCallRequest, get_failover_provider, get_provider
 from tools.registry import toolRegistry
 from tools.tool import ToolResult, ToolResultMeta
+from utils.run_logger import RunLogger, tokens_from_usage
 from utils.tool import execute_with_timeout
 
 
@@ -20,6 +21,7 @@ class ReactLoop:
         enable_routing: bool = True,
         max_retry: int = 3,
         messages: list[dict] | None = None,
+        logger: RunLogger | None = None,
     ):
         self.max_iter = max_iter
         self.enable_routing = enable_routing
@@ -28,7 +30,7 @@ class ReactLoop:
         self.last_route_tokens: int = 0
         self.verbose = verbose
         self.no_stream = no_stream
-        self.messages = messages or[
+        self.messages = messages or [
             {
                 "role": "system",
                 "content": "",
@@ -40,13 +42,50 @@ class ReactLoop:
         self.consecutive_repeats: int = 0  # 连续重复调用次数
         self.last_assistant_content: str = ""  # 上一轮助手文本回复
         self.start_time: float = 0.0
+        self.logger = logger
+        self._run_start_tokens: int = 0
 
         if failover is not None:
-            self.provider = get_failover_provider(names=failover.split(","), max_retry=max_retry)
+            self.provider = get_failover_provider(
+                names=failover.split(","), max_retry=max_retry
+            )
         elif provider is not None:
             self.provider = get_provider(name=provider, max_retry=max_retry)
         else:
             raise ValueError("请输入正确的provider或failover")
+
+    def _provider_name(self) -> str:
+        return getattr(getattr(self.provider, "config", None), "name", "") or ""
+
+    def _model_name(self) -> str:
+        return getattr(getattr(self.provider, "config", None), "model_name", "") or ""
+
+    def _latest_usage_tokens(self) -> dict:
+        records = self.provider.usage_tracker.records
+        if not records:
+            return {}
+        return tokens_from_usage(records[-1])
+
+    def _finish(
+        self, reason: StopReason, message: str
+    ) -> tuple[StopReason, str]:
+        if self.logger is not None:
+            run_tokens = (
+                self.provider.usage_tracker.total.total_token - self._run_start_tokens
+            )
+            tokens = {
+                **self._latest_usage_tokens(),
+                "run_total_token": run_tokens,
+            }
+            self.logger.set_turn(self.iter)
+            self.logger.stop(
+                reason=reason.value,
+                message=message,
+                latency_ms=round((time.monotonic() - self.start_time) * 1000, 2),
+                tokens=tokens,
+            )
+        self._reset_loop_state()
+        return (reason, message)
 
     def _reset_loop_state(self) -> None:
         """重置单次任务的运行状态（迭代轮次、计时与收敛检测状态）"""
@@ -106,6 +145,20 @@ class ReactLoop:
                 tool_args = json.loads(tc.tool_args) if tc.tool_args else {}
             except json.JSONDecodeError as e:
                 tool_result = f"错误：工具参数 JSON 解析失败 ({e})"
+                if self.logger is not None:
+                    self.logger.tool_call(
+                        tool_id=tool_id,
+                        tool_name=tool_name,
+                        tool_args=tc.tool_args,
+                    )
+                    self.logger.tool_result(
+                        tool_id=tool_id,
+                        tool_name=tool_name,
+                        ok=False,
+                        content=None,
+                        error=tool_result,
+                        latency_ms=0,
+                    )
                 self.messages.append(
                     {"role": "tool", "content": tool_result, "tool_call_id": tool_id}
                 )
@@ -127,10 +180,17 @@ class ReactLoop:
                     )
                 break_msg = f"任务因死循环熔断终止：{warning_msg}"
                 self.messages.append({"role": "assistant", "content": break_msg})
-                self._reset_loop_state()
-                return (StopReason.CONVERGED, break_msg)
+                return self._finish(StopReason.CONVERGED, break_msg)
+
+            if self.logger is not None:
+                self.logger.tool_call(
+                    tool_id=tool_id,
+                    tool_name=tool_name,
+                    tool_args=tool_args,
+                )
 
             tool = toolRegistry.get_tool(tool_name)
+            tool_started = time.monotonic()
             if tool is None:
                 tool_str = f"错误：未注册的工具 '{tool_name}'"
                 tool_result = ToolResult(
@@ -141,11 +201,22 @@ class ReactLoop:
                 )
             else:
                 tool_result: ToolResult = execute_with_timeout(tool, tool_args)
+            tool_latency_ms = round((time.monotonic() - tool_started) * 1000, 2)
 
             content = tool_result.content or tool_result.error or ""
             if warning_msg:
                 print(f"\n[Warning]: {warning_msg.strip()}")
                 content = f"{content}{warning_msg}"
+
+            if self.logger is not None:
+                self.logger.tool_result(
+                    tool_id=tool_id,
+                    tool_name=tool_name,
+                    ok=tool_result.ok,
+                    content=tool_result.content,
+                    error=tool_result.error,
+                    latency_ms=tool_latency_ms,
+                )
 
             self.messages.append(
                 {
@@ -166,8 +237,7 @@ class ReactLoop:
             if self.verbose:
                 print(f"\n[Converged]: {converged_msg}")
             self.messages.append({"role": "assistant", "content": converged_msg})
-            self._reset_loop_state()
-            return (StopReason.CONVERGED, converged_msg)
+            return self._finish(StopReason.CONVERGED, converged_msg)
 
         self.messages.append(result.to_assistant_message())
         if self.verbose:
@@ -202,12 +272,25 @@ class ReactLoop:
         )
 
         before = self.provider.usage_tracker.total.total_token
+        route_messages = [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": input_str},
+        ]
+        if self.logger is not None:
+            self.logger.llm_request(
+                phase="route",
+                provider=self._provider_name(),
+                model=self._model_name(),
+                messages=route_messages,
+                tools=None,
+                temperature=0,
+                stream=False,
+                turn=0,
+            )
+        route_started = time.monotonic()
         try:
             resp = self.provider.chat(
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": input_str},
-                ],
+                messages=route_messages,
                 temperature=0,
             )
         except Exception as e:
@@ -215,6 +298,17 @@ class ReactLoop:
                 print(f"[Route] 路由调用失败，回退全量工具: {e}")
             return all_schemas
         self.last_route_tokens = self.provider.usage_tracker.total.total_token - before
+        if self.logger is not None:
+            self.logger.llm_response(
+                phase="route",
+                provider=self._provider_name(),
+                model=self._model_name(),
+                content=resp.content,
+                tool_calls=[],
+                latency_ms=round((time.monotonic() - route_started) * 1000, 2),
+                tokens=tokens_from_usage(resp.usage) or self._latest_usage_tokens(),
+                turn=0,
+            )
 
         # 容错解析：模型可能包 ```json 代码块或多余文字，只取第一个 [...]
         match = re.search(r"\[.*?\]", resp.content or "", re.S)
@@ -250,7 +344,9 @@ class ReactLoop:
         """
         self._reset_loop_state()
         self.start_time = time.monotonic()
-        start_tokens = self.provider.usage_tracker.total.total_token
+        self._run_start_tokens = self.provider.usage_tracker.total.total_token
+        if self.logger is None:
+            self.logger = RunLogger()
         self.messages.append({"role": "user", "content": input_str})
 
         # 每次任务只路由一次，结果在整个 ReAct 循环（流式/非流式）里复用
@@ -259,34 +355,43 @@ class ReactLoop:
         while True:
             try:
                 task_tokens = (
-                    self.provider.usage_tracker.total.total_token - start_tokens
+                    self.provider.usage_tracker.total.total_token
+                    - self._run_start_tokens
                 )
                 if task_tokens > Budget["max_tokens_budget"]:
                     budget_msg = (
                         f"超出预算 ({task_tokens} > {Budget['max_tokens_budget']})"
                     )
                     self.messages.append({"role": "assistant", "content": budget_msg})
-                    self._reset_loop_state()
-                    return (StopReason.BUDGET, budget_msg)
+                    return self._finish(StopReason.BUDGET, budget_msg)
 
                 elapsed = time.monotonic() - self.start_time
                 if elapsed > timeout_s:
                     timeout_msg = f"超时执行 ({elapsed:.2f}s > {timeout_s}s)"
                     self.messages.append({"role": "assistant", "content": timeout_msg})
-                    self._reset_loop_state()
-                    return (StopReason.TIMEOUT, timeout_msg)
+                    return self._finish(StopReason.TIMEOUT, timeout_msg)
 
                 if self.iter >= self.max_iter:
                     max_iter_msg = (
                         f"已超出最大迭代轮数 ({self.max_iter})，任务强制终止。"
                     )
                     self.messages.append({"role": "assistant", "content": max_iter_msg})
-                    self._reset_loop_state()
-                    return (StopReason.MAX_ITER, max_iter_msg)
+                    return self._finish(StopReason.MAX_ITER, max_iter_msg)
 
                 self.iter += 1
+                self.logger.set_turn(self.iter)
                 if self.verbose:
                     print(f"第{self.iter}轮迭代: Thought: {self.messages}")
+
+                self.logger.llm_request(
+                    provider=self._provider_name(),
+                    model=self._model_name(),
+                    messages=self.messages,
+                    tools=self.routed_tools,
+                    temperature=0.3,
+                    stream=not self.no_stream,
+                )
+                llm_started = time.monotonic()
 
                 if self.no_stream:
                     result = self.provider.chat(
@@ -294,17 +399,32 @@ class ReactLoop:
                         tools=self.routed_tools,
                         temperature=0.3,
                     )
+                    self.logger.llm_response(
+                        provider=self._provider_name(),
+                        model=self._model_name(),
+                        content=result.content,
+                        tool_calls=[
+                            {
+                                "tool_id": tc.tool_id,
+                                "tool_name": tc.tool_name,
+                                "tool_args": tc.tool_args,
+                            }
+                            for tc in (result.tool_calls or [])
+                        ],
+                        latency_ms=round((time.monotonic() - llm_started) * 1000, 2),
+                        tokens=tokens_from_usage(result.usage)
+                        or self._latest_usage_tokens(),
+                    )
                     if not result.tool_calls:
                         self.messages.append(
                             {"role": "assistant", "content": result.content}
                         )
-                        self._reset_loop_state()
                         if self.verbose:
                             print("[Task Complete] 最终回答已生成。")
                             print(
                                 f"[Usage Total] {self.provider.usage_tracker.summary()}"
                             )
-                        return (StopReason.COMPLETED, result.content)
+                        return self._finish(StopReason.COMPLETED, result.content)
 
                     break_msg = self._handle_tool_turn(result)
                     if break_msg is not None:
@@ -335,16 +455,6 @@ class ReactLoop:
                     if content and not acc:
                         print()
 
-                    if not acc:
-                        self.messages.append({"role": "assistant", "content": content})
-                        self._reset_loop_state()
-                        if self.verbose:
-                            print("[Task Complete] 最终回答已生成。")
-                            print(
-                                f"[Usage Total] {self.provider.usage_tracker.summary()}"
-                            )
-                        return (StopReason.COMPLETED, content)
-
                     tool_calls = [
                         ToolCallRequest(
                             tool_id=tc.get("tool_id"),
@@ -353,6 +463,30 @@ class ReactLoop:
                         )
                         for tc in acc.values()
                     ]
+                    self.logger.llm_response(
+                        provider=self._provider_name(),
+                        model=self._model_name(),
+                        content=content,
+                        tool_calls=[
+                            {
+                                "tool_id": tc.tool_id,
+                                "tool_name": tc.tool_name,
+                                "tool_args": tc.tool_args,
+                            }
+                            for tc in tool_calls
+                        ],
+                        latency_ms=round((time.monotonic() - llm_started) * 1000, 2),
+                        tokens=self._latest_usage_tokens(),
+                    )
+
+                    if not acc:
+                        self.messages.append({"role": "assistant", "content": content})
+                        if self.verbose:
+                            print("[Task Complete] 最终回答已生成。")
+                            print(
+                                f"[Usage Total] {self.provider.usage_tracker.summary()}"
+                            )
+                        return self._finish(StopReason.COMPLETED, content)
 
                     result = ChatResponse(
                         tool_calls=tool_calls,
@@ -362,11 +496,9 @@ class ReactLoop:
                     break_msg = self._handle_tool_turn(result)
                     if break_msg is not None:
                         return break_msg
-                        
+
             except KeyboardInterrupt:
-                self._reset_loop_state()
-                return (StopReason.INTERRUPTED, "中断执行")
+                return self._finish(StopReason.INTERRUPTED, "中断执行")
 
             except Exception as e:
-                self._reset_loop_state()
-                return (StopReason.ERROR, f"执行出错: {e}")
+                return self._finish(StopReason.ERROR, f"执行出错: {e}")
