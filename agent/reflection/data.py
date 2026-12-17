@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+
+from pydantic import BaseModel, Field, field_validator
 
 
 DEFAULT_CRITERIA = [
-    "completeness",  # 是否覆盖问题的所有方面
-    "correctness",  # 信息是否准确
-    "clarity",  # 表达是否清楚
+    "completeness",
+    "correctness",
+    "clarity",
 ]
 
 CRITERIA_HINTS = {
@@ -24,56 +25,61 @@ CRITERIA_HINTS = {
 
 @dataclass
 class ReflectionConfig:
-    """对齐文章 ReflectionConfig：评估次数、阈值、标准、开关。"""
+    """Reflection 配置：评估轮数、阈值（百分制 7 分）、标准、开关。"""
 
     enabled: bool = True
     max_retries: int = 2  # 评估轮数；重生成最多 max_retries - 1 次
-    confidence_threshold: float = 0.7
+    confidence_threshold: float = 7.0  # 0~10 分，默认 7 分达标
     criteria: list[str] = field(default_factory=lambda: list(DEFAULT_CRITERIA))
     min_response_chars: int = 80  # 确定性护栏：过短不得高分
 
 
-@dataclass
-class EvaluateResult:
-    score: float
-    criteria_scores: dict[str, float] = field(default_factory=dict)
-    issues: list[str] = field(default_factory=list)
-    suggestion: str = ""
-    feedback: str = ""
+class CriticOutput(BaseModel):
+    """Critic 结构化输出：{score, issues, suggestion}。"""
 
+    score: float = Field(..., description="综合得分，0~10")
+    issues: list[str] = Field(default_factory=list, description="具体问题列表")
+    suggestion: str = Field(default="", description="可执行的改进建议")
+
+    @field_validator("score", mode="before")
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> EvaluateResult:
-        raw_score = data.get("score", data.get("overall_score", 0.0))
+    def _coerce_score(cls, value: object) -> float:
         try:
-            score = float(raw_score)
+            score = float(value)  # type: ignore[arg-type]
         except (TypeError, ValueError):
-            score = 0.0
-        score = max(0.0, min(1.0, score))
+            return 0.0
+        # 兼容误输出 0~1 的模型：自动放大到 0~10
+        if 0.0 <= score <= 1.0:
+            score *= 10.0
+        return max(0.0, min(10.0, score))
 
-        criteria_scores: dict[str, float] = {}
-        for key, value in (data.get("criteria_scores") or {}).items():
-            try:
-                criteria_scores[str(key)] = max(0.0, min(1.0, float(value)))
-            except (TypeError, ValueError):
-                continue
+    @field_validator("issues", mode="before")
+    @classmethod
+    def _coerce_issues(cls, value: object) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            text = value.strip()
+            return [text] if text else []
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        return [str(value).strip()] if str(value).strip() else []
 
-        issues = [str(x) for x in (data.get("issues") or []) if str(x).strip()]
-        suggestion = str(
-            data.get("suggestion") or data.get("feedback") or ""
-        ).strip()
-        feedback = suggestion
-        if issues:
-            feedback = "问题：" + "；".join(issues)
-            if suggestion:
-                feedback += f"。改进建议：{suggestion}"
+    @field_validator("suggestion", mode="before")
+    @classmethod
+    def _coerce_suggestion(cls, value: object) -> str:
+        if value is None:
+            return ""
+        return str(value).strip()
 
-        return cls(
-            score=score,
-            criteria_scores=criteria_scores,
-            issues=issues,
-            suggestion=suggestion,
-            feedback=feedback,
-        )
+    @property
+    def feedback(self) -> str:
+        if self.issues:
+            text = "问题：" + "；".join(self.issues)
+            if self.suggestion:
+                text += f"。改进建议：{self.suggestion}"
+            return text
+        return self.suggestion or "请提高回答质量。"
 
 
 def build_evaluation_prompt(
@@ -88,7 +94,7 @@ def build_evaluation_prompt(
         criteria_lines.append(f"- {name}: {hint}")
     criteria_block = "\n".join(criteria_lines) or "- completeness: 是否覆盖所有方面"
 
-    return f"""评估以下回答的质量。
+    return f"""你是 Critic。评估以下回答的质量。
 
 问题: {query}
 回答: {response}
@@ -97,15 +103,15 @@ def build_evaluation_prompt(
 {criteria_block}
 
 要求：
-1. 对每个标准打分 0.0-1.0，再给出加权平均分 score
-2. 如果总分低于 {threshold:.2f}，必须给出具体、可执行的改进建议
-3. issues 要条目化，写清「缺什么 / 错什么」，不要只写「质量不好」
-4. suggestion 要告诉下一步该怎么改
+1. score 使用 0~10 分制（10 分为满分）
+2. 综合以上标准给出总分 score
+3. 如果 score < {threshold:.1f}，issues 与 suggestion 必须具体、可执行
+4. issues 写清「缺什么 / 错什么」，不要只写「质量不好」
+5. 只返回 JSON，字段只能是 score / issues / suggestion
 
-只返回 JSON：
+输出 JSON:
 {{
-  "score": 0.75,
-  "criteria_scores": {{"completeness": 0.8, "correctness": 0.6, "clarity": 0.6}},
+  "score": 7.5,
   "issues": ["缺少对 XX 的说明", "YY 表述不准确"],
   "suggestion": "请补充...；并修正..."
 }}

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from pydantic import ValidationError
+
 from agent.react import ReactLoop
 from agent.reflection.data import (
-    EvaluateResult,
+    CriticOutput,
     ReflectionConfig,
     REGENERATE_PROMPT,
     build_evaluation_prompt,
@@ -15,9 +17,9 @@ from utils.util import extract_json
 class ReflectionAgent:
     """
     Reflection 模式：
-    生成 → 评估 →（不达标且仍有重试额度）带反馈重生成 → 再评估
+    生成 → Critic 评估 →（不达标且仍有重试额度）带反馈重生成 → 再评估
+    Critic 输出 {score, issues, suggestion}，pydantic 解析；阈值默认 7 分（0~10）。
     max_retries 表示评估轮数；重生成最多 max_retries - 1 次。
-    Reflection 失败时优雅降级，返回当前最好结果。
     """
 
     def __init__(
@@ -29,7 +31,7 @@ class ReflectionAgent:
         no_stream: bool = True,
         max_iter: int = 10,
         enable_routing: bool = True,
-        coverage_threshold: float = 0.7,
+        coverage_threshold: float = 7.0,
         enabled: bool = True,
         criteria: list[str] | None = None,
         config: ReflectionConfig | None = None,
@@ -59,42 +61,37 @@ class ReflectionAgent:
             enable_routing=enable_routing,
             verbose=verbose,
         )
-        # 评估复用同一 provider，但只走无工具 chat，避免路由/工具成本
         self._eval_provider = self._executor.provider
 
         self.result: str | None = None
         self.last_score: float = 0.0
-        self.last_eval: EvaluateResult | None = None
+        self.last_eval: CriticOutput | None = None
 
     def _log(self, message: str) -> None:
         if self.verbose:
             print(message)
 
-    def _apply_guards(self, response: str, evaluation: EvaluateResult) -> EvaluateResult:
-        """确定性护栏：防止明显不合理的高分。"""
+    def _apply_guards(self, response: str, critic: CriticOutput) -> CriticOutput:
+        """确定性护栏：过短回答不得高分（>8）。"""
         text = (response or "").strip()
-        if (
-            len(text) < self.config.min_response_chars
-            and evaluation.score > 0.8
-        ):
-            evaluation.score = min(evaluation.score, 0.5)
+        if len(text) < self.config.min_response_chars and critic.score > 8.0:
             issue = (
                 f"回答过短（{len(text)} < {self.config.min_response_chars} 字符），"
                 "不应给出高分"
             )
-            if issue not in evaluation.issues:
-                evaluation.issues.append(issue)
-            if not evaluation.suggestion:
-                evaluation.suggestion = "请补充更多具体内容、论据或结构完整的段落。"
-            evaluation.feedback = (
-                "问题："
-                + "；".join(evaluation.issues)
-                + f"。改进建议：{evaluation.suggestion}"
+            issues = list(critic.issues)
+            if issue not in issues:
+                issues.append(issue)
+            suggestion = critic.suggestion or "请补充更多具体内容、论据或结构完整的段落。"
+            critic = CriticOutput(
+                score=min(critic.score, 5.0),
+                issues=issues,
+                suggestion=suggestion,
             )
-            self._log(f"[Reflection] 护栏触发：短回答高分，score→{evaluation.score}")
-        return evaluation
+            self._log(f"[Reflection] 护栏触发：短回答高分，score→{critic.score}")
+        return critic
 
-    def evaluate(self, query: str, response: str) -> EvaluateResult:
+    def evaluate(self, query: str, response: str) -> CriticOutput:
         prompt = build_evaluation_prompt(
             query=query,
             response=response,
@@ -113,32 +110,39 @@ class ReflectionAgent:
             messages=[
                 {
                     "role": "system",
-                    "content": "你是严格的质量评估器。只返回合法 JSON，不要 markdown。",
+                    "content": (
+                        "你是 Critic。只返回 JSON 对象，字段必须是 "
+                        "score / issues / suggestion。score 为 0~10 分。"
+                    ),
                 },
                 {"role": "user", "content": prompt},
             ],
             tools=None,
             temperature=0.0,
         )
-        data = extract_json(chat_result.content or "")
-        evaluation = EvaluateResult.from_dict(data)
-        evaluation = self._apply_guards(response, evaluation)
+        raw = extract_json(chat_result.content or "")
+        try:
+            critic = CriticOutput.model_validate(raw)
+        except ValidationError as e:
+            raise ValueError(f"Critic 输出不符合 schema: {e}") from e
+
+        critic = self._apply_guards(response, critic)
         self._logger.log(
             "llm_response",
             phase="reflection_evaluate",
             turn=0,
             provider=getattr(self._eval_provider.config, "name", ""),
-            score=evaluation.score,
-            issues=evaluation.issues,
+            score=critic.score,
+            issues=critic.issues,
+            suggestion=critic.suggestion,
         )
-        return evaluation
+        return critic
 
-    def regenerate(self, query: str, response: str, evaluation: EvaluateResult) -> str:
-        feedback = evaluation.feedback or evaluation.suggestion or "请提高回答质量。"
+    def regenerate(self, query: str, response: str, critic: CriticOutput) -> str:
         prompt = REGENERATE_PROMPT.format(
             query=query,
             response=response,
-            feedback=feedback,
+            feedback=critic.feedback,
         )
         status, content = self._executor.run(prompt)
         if status != StopReason.COMPLETED:
@@ -152,7 +156,6 @@ class ReflectionAgent:
 
         status, initial = self._executor.run(query)
         if status != StopReason.COMPLETED:
-            # 初始生成失败无法降级，只能抛出
             raise RuntimeError(f"初始生成失败 [{status.value}]: {initial}")
 
         self.result = initial
@@ -168,30 +171,29 @@ class ReflectionAgent:
                 f"[Reflection] 评估轮次 {eval_round + 1}/{self.config.max_retries}"
             )
             try:
-                evaluation = self.evaluate(query, self.result)
+                critic = self.evaluate(query, self.result)
             except Exception as e:
                 self._log(f"[Reflection] 评估失败，返回当前结果: {e}")
                 break
 
-            self.last_eval = evaluation
-            self.last_score = evaluation.score
+            self.last_eval = critic
+            self.last_score = critic.score
             self._log(
-                f"[Reflection] score={evaluation.score:.2f} "
-                f"threshold={self.config.confidence_threshold:.2f} "
-                f"issues={evaluation.issues}"
+                f"[Reflection] score={critic.score:.1f}/10 "
+                f"threshold={self.config.confidence_threshold:.1f} "
+                f"issues={critic.issues}"
             )
 
-            if evaluation.score >= self.config.confidence_threshold:
-                self._log("[Reflection] 已达标，结束")
+            if critic.score >= self.config.confidence_threshold:
+                self._log("[Reflection] 已达标（≥7 分），结束")
                 break
 
-            # 最后一轮评估不通过：不再重生成，返回当前最好结果
             if eval_round >= self.config.max_retries - 1:
                 self._log("[Reflection] 已达最大评估次数，返回当前结果")
                 break
 
             try:
-                improved = self.regenerate(query, self.result, evaluation)
+                improved = self.regenerate(query, self.result, critic)
                 if improved and improved.strip():
                     self.result = improved
                     self._log("[Reflection] 已根据反馈重生成")
@@ -205,5 +207,5 @@ class ReflectionAgent:
 
 
 if __name__ == "__main__":
-    agent = ReflectionAgent(verbose=True, max_retry=2)
+    agent = ReflectionAgent(verbose=True, max_retry=2, coverage_threshold=7.0)
     print(agent.run("请帮我生成一个200字的文章，主题是人工智能"))
