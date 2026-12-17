@@ -16,7 +16,7 @@ class StopReason(str, Enum):
     ERROR = "error"
 
 
-Budget = {"max_tokens_budget": 15000}
+Budget = {"max_tokens_budget": 50000}
 
 def str_to_bool(value: str) -> bool:
     normalized = value.strip().lower()
