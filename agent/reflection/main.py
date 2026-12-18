@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from pydantic import ValidationError
 
 from agent.react import ReactLoop
@@ -12,6 +14,16 @@ from agent.reflection.data import (
 from agent.types import StopReason
 from utils.run_logger import RunLogger
 from utils.util import extract_json
+
+
+@dataclass
+class ReflectionRunResult:
+    """单次运行：质量分 + 任务 token。"""
+
+    text: str
+    score: float
+    tokens: int
+    reflection_enabled: bool
 
 
 class ReflectionAgent:
@@ -66,10 +78,14 @@ class ReflectionAgent:
         self.result: str | None = None
         self.last_score: float = 0.0
         self.last_eval: CriticOutput | None = None
+        self.total_tokens: int = 0
 
     def _log(self, message: str) -> None:
         if self.verbose:
             print(message)
+
+    def _token_snapshot(self) -> int:
+        return int(self._eval_provider.usage_tracker.total.total_token)
 
     def _apply_guards(self, response: str, critic: CriticOutput) -> CriticOutput:
         """确定性护栏：过短回答不得高分（>8）。"""
@@ -150,21 +166,46 @@ class ReflectionAgent:
         return content
 
     def run(self, query: str) -> str:
+        return self.run_with_metrics(query).text
+
+    def run_with_metrics(self, query: str) -> ReflectionRunResult:
+        """
+        跑一次任务并返回 text / score / tokens。
+        tokens = 产出答案所消耗的 token（开启 Reflection 时含评估与重生成）。
+        关闭 Reflection 时，额外的打分 Critic 不计入 tokens。
+        """
         query = (query or "").strip()
         if not query:
             raise ValueError("query 不能为空")
 
+        start_tokens = self._token_snapshot()
+        self.result = None
+        self.last_score = 0.0
+        self.last_eval = None
+        self.total_tokens = 0
+
         status, initial = self._executor.run(query)
         if status != StopReason.COMPLETED:
             raise RuntimeError(f"初始生成失败 [{status.value}]: {initial}")
-
         self.result = initial
-        self.last_score = 0.0
-        self.last_eval = None
 
         if not self.config.enabled:
-            self._log("[Reflection] 已关闭，直接返回初稿")
-            return self.result
+            self._log("[Reflection] 已关闭：只计生成 token，再用 Critic 量一次质量")
+            tokens_after_gen = self._token_snapshot() - start_tokens
+            try:
+                critic = self.evaluate(query, self.result)
+                self.last_eval = critic
+                self.last_score = critic.score
+            except Exception as e:
+                self._log(f"[Reflection] 关闭模式下质量评分失败: {e}")
+                self.last_score = 0.0
+            self.total_tokens = tokens_after_gen
+            return ReflectionRunResult(
+                text=self.result,
+                score=self.last_score,
+                tokens=self.total_tokens,
+                reflection_enabled=False,
+            )
 
         for eval_round in range(self.config.max_retries):
             self._log(
@@ -185,7 +226,7 @@ class ReflectionAgent:
             )
 
             if critic.score >= self.config.confidence_threshold:
-                self._log("[Reflection] 已达标（≥7 分），结束")
+                self._log("[Reflection] 已达标，结束")
                 break
 
             if eval_round >= self.config.max_retries - 1:
@@ -203,9 +244,65 @@ class ReflectionAgent:
                 self._log(f"[Reflection] 重生成失败，返回当前结果: {e}")
                 break
 
-        return self.result or initial
+        self.total_tokens = self._token_snapshot() - start_tokens
+        return ReflectionRunResult(
+            text=self.result or initial,
+            score=self.last_score,
+            tokens=self.total_tokens,
+            reflection_enabled=True,
+        )
+
+
+def compare_reflection(
+    query: str,
+    *,
+    provider: str = "deepseek",
+    max_retry: int = 2,
+    coverage_threshold: float = 7.0,
+    verbose: bool = True,
+) -> tuple[ReflectionRunResult, ReflectionRunResult]:
+    """
+    同一任务各跑一次：Reflection 关 / 开。
+    各自记录一个质量分（score）和一个任务 token 数。
+    """
+    print("\n===== Reflection OFF =====")
+    off_agent = ReflectionAgent(
+        verbose=verbose,
+        provider=provider,
+        max_retry=max_retry,
+        coverage_threshold=coverage_threshold,
+        enabled=False,
+    )
+    off = off_agent.run_with_metrics(query)
+
+    print("\n===== Reflection ON =====")
+    on_agent = ReflectionAgent(
+        verbose=verbose,
+        provider=provider,
+        max_retry=max_retry,
+        coverage_threshold=coverage_threshold,
+        enabled=True,
+    )
+    on = on_agent.run_with_metrics(query)
+
+    print("\n===== 对比（质量 / token）=====")
+    print(f"{'mode':<18}{'score':>8}{'tokens':>10}")
+    print("-" * 36)
+    print(f"{'Reflection OFF':<18}{off.score:>8.1f}{off.tokens:>10}")
+    print(f"{'Reflection ON':<18}{on.score:>8.1f}{on.tokens:>10}")
+    print("-" * 36)
+    print(
+        f"{'delta (ON-OFF)':<18}"
+        f"{(on.score - off.score):>+8.1f}"
+        f"{(on.tokens - off.tokens):>+10}"
+    )
+    return off, on
 
 
 if __name__ == "__main__":
-    agent = ReflectionAgent(verbose=True, max_retry=2, coverage_threshold=7.0)
-    print(agent.run("请帮我生成一个200字的文章，主题是人工智能"))
+    compare_reflection(
+        "请帮我生成一个200字的文章，主题是怎么做一个好玩的游戏",
+        coverage_threshold=9.0,
+        max_retry=2,
+        verbose=True,
+    )

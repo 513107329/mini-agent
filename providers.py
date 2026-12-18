@@ -368,7 +368,6 @@ def get_provider(name: str, max_retry: int) -> BaseProvider:
     Get a provider by name.
     """
     chosen = (name or _env("DEFAULT_PROVIDER", "deepseek") or "deepseek").lower()
-    print('chosen', chosen)
 
     if chosen not in SUPPORTED_PROVIDERS:
         raise ValueError(f"Unsupported provider: {chosen}")
